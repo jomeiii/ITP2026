@@ -11,6 +11,6 @@ public class Ellipse extends Shape{
 
     @Override
     public float getArea() {
-        return 3.1415f * a * b;
+        return (float)Math.PI * a * b;
     }
 }

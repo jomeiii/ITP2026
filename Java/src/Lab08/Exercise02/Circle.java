@@ -9,6 +9,6 @@ public class Circle extends Shape {
 
     @Override
     public float getArea(){
-        return 3.1415f * radius * radius;
+        return (float)Math.PI* radius * radius;
     }
 }
