@@ -3,6 +3,7 @@
   <component name="CheckStyle-IDEA" serialisationVersion="2">
     <checkstyleVersion>14.4.0</checkstyleVersion>
     <scanScope>JavaOnly</scanScope>
+    <scrollToSource>true</scrollToSource>
     <option name="thirdPartyClasspath" />
     <option name="activeLocationIds">
       <option value="ef06d04c-a6a0-43e9-a019-6aa46047e29a" />
@@ -11,7 +12,15 @@
       <list>
         <ConfigurationLocation id="bundled-sun-checks" type="BUNDLED" scope="All" description="Sun Checks">bundled-sun-checks</ConfigurationLocation>
         <ConfigurationLocation id="bundled-google-checks" type="BUNDLED" scope="All" description="Google Checks">bundled-google-checks</ConfigurationLocation>
-        <ConfigurationLocation id="ef06d04c-a6a0-43e9-a019-6aa46047e29a" type="LOCAL_FILE" scope="All" description="ITP Assignment 3">$PROJECT_DIR$/src/assignment/config/ITP_checks_V2.xml</ConfigurationLocation>
+        <ConfigurationLocation id="ef06d04c-a6a0-43e9-a019-6aa46047e29a" type="LOCAL_FILE" scope="All" description="ITP Assignment 3">
+          $PROJECT_DIR$/src/assignment/config/ITP_checks_V2.xml
+          <option name="properties">
+            <map>
+              <entry key="org.checkstyle.sun.suppressionfilter.config" value="checkstyle-suppressions.xml" />
+              <entry key="org.checkstyle.sun.suppressionxpathfilter.config" value="checkstyle-xpath-suppressions.xml" />
+            </map>
+          </option>
+        </ConfigurationLocation>
       </list>
     </option>
   </component>
