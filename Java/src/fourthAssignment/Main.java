@@ -6,9 +6,22 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.time.LocalDate;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.PriorityQueue;
+import java.util.Scanner;
+import java.util.Set;
 import java.util.regex.Pattern;
 
+/**
+ * Processes commands for the kindergarten electronic queue system.
+ */
 public final class Main {
     private static final int INFO_NUMBER_INDEX = 1;
     private static final int TOP_COUNT_INDEX = 1;
@@ -32,21 +45,29 @@ public final class Main {
     private static final int GROUP_PRICE_INDEX = 6;
     private static final int GROUP_WITH_PRICE_LENGTH = 7;
     private static final int MIN_ALLOWED_AGE = 2;
+    private static final int MAX_ALLOWED_AGE = 96;
+    private static final int SEPTEMBER_MONTH = 9;
+    private static final int OFFER_VALIDITY_DAYS = 30;
+    private static final int TOP_CACHE_SIZE = 10;
     private static final int MIN_GROUP_CAPACITY = 1;
     private static final Pattern KINDERGARTEN_CODE_PATTERN = Pattern.compile("[a-zA-Z0-9]{1,10}");
     private LocalDate currentDate;
-    private List<Application> applications;
     private Registry<String, Kindergarten> kindergartens;
     private Registry<String, Child> children;
-    private List<Application> queue;
+    private LinkedHashSet<Application> queue;
     private Registry<String, Application> applicationRegistry;
     private Set<String> activeChildren;
+    private PriorityQueue<OfferExpiry> offerExpiries;
+    private boolean topCacheDirty;
+    private List<Application> topCache;
     private boolean queueDirty;
     private int successfulSubmissionCount;
 
+    /**
+     * Creates an empty system and initializes its registries and queues.
+     */
     public Main() {
-        applications = new ArrayList<>();
-        queue = new ArrayList<>();
+        queue = new LinkedHashSet<>();
 
         kindergartens = new Registry<>();
         children = new Registry<>();
@@ -55,9 +76,19 @@ public final class Main {
         activeChildren = new HashSet<>();
         queueDirty = true;
 
+        offerExpiries = new PriorityQueue<>(Comparator.comparing(OfferExpiry::getExpiresAt));
+
+        topCacheDirty = true;
+        topCache = new ArrayList<>();
+
         successfulSubmissionCount = 0;
     }
 
+    /**
+     * Reads commands from input.txt, executes them, and writes results to output.txt.
+     *
+     * @param args command-line arguments (not used)
+     */
     public static void main(String[] args) {
         Main program = new Main();
 
@@ -77,6 +108,12 @@ public final class Main {
         }
     }
 
+    /**
+     * Executes one input command.
+     *
+     * @param line the command line
+     * @return the command result or an error message
+     */
     public String execute(String line) {
         String[] parts = line.split(" ");
         try {
@@ -113,6 +150,13 @@ public final class Main {
         }
     }
 
+    /**
+     * Changes the current date and expires offers whose validity has ended.
+     *
+     * @param parts tokens of the TODAY command
+     * @return the list of expired application numbers
+     * @throws ValidationException if the new date is earlier than the current date
+     */
     public String todayExecute(String[] parts) throws ValidationException {
         LocalDate newDate = LocalDate.parse(parts[1]);
 
@@ -122,29 +166,43 @@ public final class Main {
 
         currentDate = newDate;
         queueDirty = true;
+        topCacheDirty = true;
 
-        List<String> expiredApplications = new ArrayList<>();
+        List<Application> expiredApplications = new ArrayList<>();
+        while (!offerExpiries.isEmpty() && offerExpiries.peek().getExpiresAt().isBefore(newDate)) {
 
-        for (Application application : applications) {
-            if (application.getStatus() == ApplicationStatus.OFFERED
-                    && application.getOffer().getExpiresAt().isBefore(newDate)) {
+            OfferExpiry expiry = offerExpiries.poll();
+            Application application = expiry.getApplication();
+
+            if (application.getStatus() == ApplicationStatus.OFFERED && application.getOffer() == expiry.getOffer()) {
 
                 application.expireOffer();
                 queue.add(application);
-                expiredApplications.add(application.getNumber());
+                expiredApplications.add(application);
             }
         }
+
+        expiredApplications.
+                sort(Comparator.comparingInt(app -> Integer.
+                        parseInt(app.getNumber().substring(app.getNumber().indexOf('-') + 1))));
 
         StringBuilder result = new StringBuilder("EXPIRED ");
         result.append(expiredApplications.size());
 
-        for (String number : expiredApplications) {
-            result.append(" ").append(number);
+        for (Application application : expiredApplications) {
+            result.append(" ").append(application.getNumber());
         }
 
         return result.toString();
     }
 
+    /**
+     * Registers a kindergarten.
+     *
+     * @param parts tokens of the KINDERGARTEN command
+     * @return the command result
+     * @throws ValidationException if the code is invalid or already registered
+     */
     public String kindergartenExecute(String[] parts) throws ValidationException {
         String code = parts[1];
         if (!KINDERGARTEN_CODE_PATTERN.matcher(code).matches() || kindergartens.findValue(code) != null) {
@@ -154,6 +212,14 @@ public final class Main {
         return "KINDERGARTEN_ADDED";
     }
 
+    /**
+     * Adds a paid or unpaid group to an existing kindergarten.
+     *
+     * @param parts tokens of the GROUP command
+     * @return the command result
+     * @throws ValidationException if group parameters are invalid or its name is duplicated
+     * @throws NotFoundException   if the kindergarten does not exist
+     */
     public String groupExecute(String[] parts) throws ValidationException, NotFoundException {
         Kindergarten kindergarten = kindergartens.findValue(parts[GROUP_KIND_CODE_INDEX]);
         if (kindergarten == null) {
@@ -186,6 +252,13 @@ public final class Main {
         return "GROUP_ADDED";
     }
 
+    /**
+     * Registers a child after validating the birth date and SNILS.
+     *
+     * @param parts tokens of the CHILD command
+     * @return the command result containing the canonical SNILS
+     * @throws ValidationException if the birth date or SNILS is invalid
+     */
     public String childExecute(String[] parts) throws ValidationException {
         String snils = parts[1];
         LocalDate birthDate = LocalDate.parse(parts[2]);
@@ -199,6 +272,14 @@ public final class Main {
         return "CHILD_ADDED " + canonicalSnils;
     }
 
+    /**
+     * Submits an application with the child's preferred kindergartens.
+     *
+     * @param parts tokens of the SUBMIT command
+     * @return the generated application number
+     * @throws ValidationException if the child, preferences, or active-application rules are invalid
+     * @throws NotFoundException   if the child or any preferred kindergarten does not exist
+     */
     public String submitExecute(String[] parts) throws ValidationException, NotFoundException {
         String snils = Child.getCanonicalSnils(parts[SUBMIT_SNILS_INDEX]);
         Child child = children.getValue(snils);
@@ -209,7 +290,7 @@ public final class Main {
             preferred.add(kindergartens.getValue(code));
         }
 
-        if (ageInMonths < 2 || ageInMonths > 96) {
+        if (ageInMonths < 2 || ageInMonths > MAX_ALLOWED_AGE) {
             throw new ValidationException();
         }
 
@@ -232,14 +313,24 @@ public final class Main {
 
         Application application = new Application(number, currentDate, child, preferred);
         applicationRegistry.add(number, application);
-        applications.add(application);
         queue.add(application);
+        topCacheDirty = true;
         queueDirty = true;
         activeChildren.add(snils);
         successfulSubmissionCount++;
         return "SUBMITTED " + number;
     }
 
+    /**
+     * Directly offers a place to an application at one of its preferred kindergartens.
+     *
+     * @param parts tokens of the DIRECT command
+     * @return the offered place description
+     * @throws NotFoundException         if the application or kindergarten does not exist
+     * @throws StatusTransitionException if the application is not waiting in the queue
+     * @throws ValidationException       if the kindergarten is not preferred or has no age-compatible group
+     * @throws NoFreePlaceException      if all age-compatible groups are full
+     */
     public String directExecute(String[] parts)
             throws NotFoundException, StatusTransitionException, ValidationException, NoFreePlaceException {
 
@@ -257,7 +348,7 @@ public final class Main {
             throw new ValidationException();
         }
 
-        LocalDate septemberFirst = LocalDate.of(currentDate.getYear(), 9, 1);
+        LocalDate septemberFirst = LocalDate.of(currentDate.getYear(), SEPTEMBER_MONTH, 1);
         int ageInMonths = application.getChild().getAgeInMonths(septemberFirst);
 
         if (!kindergarten.hasGroupForAge(ageInMonths)) {
@@ -269,12 +360,20 @@ public final class Main {
             throw new NoFreePlaceException();
         }
 
-        LocalDate expiresAt = currentDate.plusDays(30);
+        LocalDate expiresAt = currentDate.plusDays(OFFER_VALIDITY_DAYS);
         application.allocatePlace(kindergarten, group, expiresAt);
+        offerExpiries.add(new OfferExpiry(application, application.getOffer()));
         queue.remove(application);
+        topCacheDirty = true;
         return "OFFERED " + application.getOffer().getPlaceDescription();
     }
 
+    /**
+     * Allocates available places to queued applications in priority order.
+     *
+     * @return the applications that received offers and their place descriptions
+     * @throws ValidationException if reserving a place violates a group constraint
+     */
     public String allocateExecute() throws ValidationException {
         List<Application> allocatedApplications = new ArrayList<>();
         sortQueueIfNeeded();
@@ -282,15 +381,16 @@ public final class Main {
         List<Application> remainingApplications = new ArrayList<>();
         for (Application application : queue) {
             boolean allocated = false;
-            LocalDate septemberFirst = LocalDate.of(currentDate.getYear(), 9, 1);
+            LocalDate septemberFirst = LocalDate.of(currentDate.getYear(), SEPTEMBER_MONTH, 1);
             int ageInMonths = application.getChild().getAgeInMonths(septemberFirst);
             for (Kindergarten kindergarten : application.getPreferred()) {
                 Group group = kindergarten.findGroupWithFreePlace(ageInMonths);
 
                 if (group != null) {
-                    LocalDate expiresAt = currentDate.plusDays(30);
+                    LocalDate expiresAt = currentDate.plusDays(OFFER_VALIDITY_DAYS);
 
                     application.allocatePlace(kindergarten, group, expiresAt);
+                    offerExpiries.add(new OfferExpiry(application, application.getOffer()));
                     allocatedApplications.add(application);
 
                     allocated = true;
@@ -303,20 +403,28 @@ public final class Main {
             }
         }
 
-        queue = remainingApplications;
+        queue.clear();
+        queue.addAll(remainingApplications);
+        topCacheDirty = true;
 
         StringBuilder result = new StringBuilder("ALLOCATED ");
         result.append(allocatedApplications.size());
         for (Application application : allocatedApplications) {
-            result.append(" ")
-                    .append(application.getNumber())
-                    .append("->")
-                    .append(application.getOffer().getPlaceDescription());
+            result.append(" ").append(application.getNumber()).append("->").
+                    append(application.getOffer().getPlaceDescription());
         }
 
         return result.toString();
     }
 
+    /**
+     * Adds a benefit to an active application.
+     *
+     * @param parts tokens of the BENEFIT command
+     * @return the command result
+     * @throws NotFoundException   if the application does not exist
+     * @throws ValidationException if the application status, category, or validity date is invalid
+     */
     public String benefitExecute(String[] parts) throws NotFoundException, ValidationException {
         String number = parts[BENEFIT_NUMBER_INDEX];
 
@@ -345,11 +453,20 @@ public final class Main {
         application.addBenefit(benefit);
         if (application.getStatus() == ApplicationStatus.IN_QUEUE) {
             queueDirty = true;
+            topCacheDirty = true;
         }
 
         return "BENEFIT_ADDED";
     }
 
+    /**
+     * Confirms enrollment for an application with an active offer.
+     *
+     * @param parts tokens of the ENROLL command
+     * @return the command result
+     * @throws NotFoundException         if the application does not exist
+     * @throws StatusTransitionException if the application is not in the OFFERED state
+     */
     public String enrollExecute(String[] parts) throws NotFoundException, StatusTransitionException {
         String number = parts[ENROLL_NUMBER_INDEX];
         Application application = applicationRegistry.getValue(number);
@@ -358,6 +475,15 @@ public final class Main {
         return "ENROLLED";
     }
 
+    /**
+     * Withdraws an active application and releases its reserved place if necessary.
+     *
+     * @param parts tokens of the WITHDRAW command
+     * @return the command result
+     * @throws NotFoundException         if the application does not exist
+     * @throws StatusTransitionException if the application is already final
+     * @throws ValidationException       if releasing a reserved place fails
+     */
     public String withdrawExecute(String[] parts)
             throws NotFoundException, StatusTransitionException, ValidationException {
         String number = parts[WITHDRAW_NUMBER_INDEX];
@@ -365,23 +491,40 @@ public final class Main {
         application.withdraw();
         activeChildren.remove(application.getChild().getSnils());
         queue.remove(application);
+        topCacheDirty = true;
         return "WITHDRAWN";
     }
 
+    /**
+     * Returns the queue size and up to the requested number of highest priority applications.
+     *
+     * @param parts tokens of the TOP command
+     * @return the queue size and requested application numbers
+     */
     public String topExecute(String[] parts) {
         int k = Integer.parseInt(parts[TOP_COUNT_INDEX]);
-        sortQueueIfNeeded();
+
+        if (topCacheDirty) {
+            updateTopCache();
+        }
 
         StringBuilder result = new StringBuilder("QUEUE ");
         result.append(queue.size());
-        int limit = Math.min(k, queue.size());
+        int limit = Math.min(k, topCache.size());
         for (int i = 0; i < limit; i++) {
-            result.append(" ").append(queue.get(i).getNumber());
+            result.append(" ").append(topCache.get(i).getNumber());
         }
 
         return result.toString();
     }
 
+    /**
+     * Returns the status, current benefit priority, placement, and offer expiry of an application.
+     *
+     * @param parts tokens of the INFO command
+     * @return the application information
+     * @throws NotFoundException if the application does not exist
+     */
     public String infoExecute(String[] parts) throws NotFoundException {
         String number = parts[INFO_NUMBER_INDEX];
 
@@ -391,8 +534,7 @@ public final class Main {
         String placement = "-";
         String expires = "-";
 
-        if (status == ApplicationStatus.OFFERED
-                || status == ApplicationStatus.ENROLLED) {
+        if (status == ApplicationStatus.OFFERED || status == ApplicationStatus.ENROLLED) {
             placement = application.getOffer().getPlaceDescription();
         }
 
@@ -403,18 +545,52 @@ public final class Main {
         return "INFO " + status + " " + benefit + " " + placement + " " + expires;
     }
 
+    /**
+     * Sorts the queue when its ordering may have changed.
+     */
     private void sortQueueIfNeeded() {
         if (queueDirty) {
-            queue.sort(
-                    Comparator.comparing((Application app) -> app.getBestBenefit(currentDate))
-                            .thenComparing(Application::getSubmittedAt)
-                            .thenComparingInt(app -> Integer.parseInt(
-                                    app.getNumber().substring(app.getNumber().indexOf('-') + 1)
-                            ))
-            );
-
+            List<Application> sortedQueue = new ArrayList<>(queue);
+            sortedQueue.sort(getQueueComparator());
+            queue.clear();
+            queue.addAll(sortedQueue);
             queueDirty = false;
         }
+    }
+
+    /**
+     * Returns the comparator that determines the priority of the application queue
+     * and the order in which connections are established
+     *
+     * @return the comparator which determines sorting settings
+     */
+    private Comparator<Application> getQueueComparator() {
+        return Comparator.comparing((Application app) -> app.getBestBenefit(currentDate)).
+                thenComparing(Application::getSubmittedAt).
+                thenComparingInt(app -> Integer.parseInt(app.getNumber().substring(app.getNumber().indexOf('-') + 1)));
+    }
+
+    /**
+     * Rebuilds the cache containing the ten highest-priority queued applications.
+     */
+    private void updateTopCache() {
+        Comparator<Application> comparator = getQueueComparator();
+
+        PriorityQueue<Application> best = new PriorityQueue<>(TOP_CACHE_SIZE, comparator.reversed());
+
+        for (Application application : queue) {
+            if (best.size() < TOP_CACHE_SIZE) {
+                best.add(application);
+            } else if (comparator.compare(application, best.peek()) < 0) {
+                best.poll();
+                best.add(application);
+            }
+        }
+
+        topCache = new ArrayList<>(best);
+        topCache.sort(comparator);
+
+        topCacheDirty = false;
     }
 }
 
@@ -424,10 +600,18 @@ public final class Main {
 class Exception extends java.lang.Exception {
     private final String message;
 
+    /**
+     * Creates an assignment-specific exception.
+     *
+     * @param message error description
+     */
     public Exception(String message) {
         this.message = message;
     }
 
+    /**
+     * @return the error description
+     */
     @Override
     public String getMessage() {
         return message;
@@ -438,6 +622,9 @@ class Exception extends java.lang.Exception {
  * Represents an error when a referenced object cannot be found.
  */
 class NotFoundException extends Exception {
+    /**
+     * Creates an exception for a missing referenced object.
+     */
     public NotFoundException() {
         super("Referenced child, kindergarten, or application not found");
     }
@@ -447,6 +634,9 @@ class NotFoundException extends Exception {
  * Represents an error when the application has the wrong status.
  */
 class StatusTransitionException extends Exception {
+    /**
+     * Creates an exception for an invalid application status transition.
+     */
     public StatusTransitionException() {
         super("Command is not allowed in the current application status");
     }
@@ -456,6 +646,9 @@ class StatusTransitionException extends Exception {
  * Represents an error when a command breaks another rule.
  */
 class ValidationException extends Exception {
+    /**
+     * Creates an exception for a command that violates a validation rule.
+     */
     public ValidationException() {
         super("Command violates a validation rule");
     }
@@ -465,6 +658,9 @@ class ValidationException extends Exception {
  * Represents an error when all suitable groups are full.
  */
 class NoFreePlaceException extends Exception {
+    /**
+     * Creates an exception when all suitable groups are full.
+     */
     public NoFreePlaceException() {
         super("All suitable groups are full");
     }
@@ -644,10 +840,11 @@ class Registry<K, V> {
      * @throws NotFoundException if no object with the given key exists
      */
     public V getValue(K key) throws NotFoundException {
-        if (items.containsKey(key)) {
-            return items.get(key);
+        V value = items.get(key);
+        if (value == null) {
+            throw new NotFoundException();
         }
-        throw new NotFoundException();
+        return value;
     }
 }
 
@@ -858,6 +1055,7 @@ class PlaceOffer {
 /**
  * Represents the categories of benefits that determine an application's priority.
  */
+
 enum BenefitCategory {
     OUT_OF_TURN,
     FIRST_PRIORITY,
@@ -866,7 +1064,7 @@ enum BenefitCategory {
 }
 
 /**
- * Represents the possible statuses of an application.
+ * Possible lifecycle states of an application.
  */
 enum ApplicationStatus {
     IN_QUEUE,
@@ -876,7 +1074,7 @@ enum ApplicationStatus {
 }
 
 /**
- * Represents a benefit assigned to an application.
+ * Represents a benefit category and the last date on which that benefit is valid.
  */
 class Benefit {
     private final BenefitCategory category;
@@ -894,12 +1092,21 @@ class Benefit {
     }
 
     /**
-     * Returns the benefit category of the benefit
+     * Returns the benefit category
      *
      * @return the benefit category
      */
     public BenefitCategory getCategory() {
         return category;
+    }
+
+    /**
+     * Returns the last active benefit date
+     *
+     * @return the last active benefit date
+     */
+    public LocalDate getValidUntil() {
+        return validUntil;
     }
 
     /**
@@ -913,6 +1120,9 @@ class Benefit {
     }
 }
 
+/**
+ * Represents an application submitted for a child and manages its status, benefits, and offer.
+ */
 class Application {
     private final String number;
     private final LocalDate submittedAt;
@@ -922,7 +1132,17 @@ class Application {
     private ApplicationStatus status;
     private PlaceOffer offer;
     private BenefitCategory queuePriority;
+    private LocalDate priorityCalculatedFor;
+    private final EnumMap<BenefitCategory, LocalDate> latestBenefitDates = new EnumMap<>(BenefitCategory.class);
 
+    /**
+     * Creates an application with the IN_QUEUE state.
+     *
+     * @param number      generated application number
+     * @param submittedAt date on which the application was submitted
+     * @param child       child for whom the application was submitted
+     * @param preferred   preferred kindergartens in submission order
+     */
     public Application(String number, LocalDate submittedAt, Child child, List<Kindergarten> preferred) {
         this.number = number;
         this.submittedAt = submittedAt;
@@ -930,24 +1150,52 @@ class Application {
         this.preferred = preferred;
         this.benefits = new ArrayList<>();
         this.status = ApplicationStatus.IN_QUEUE;
+
+        this.queuePriority = BenefitCategory.NONE;
+        this.priorityCalculatedFor = null;
     }
 
+    /**
+     * Returns the number of the application
+     *
+     * @return the application number
+     */
     public String getNumber() {
         return number;
     }
 
+    /**
+     * Returns The current application status
+     *
+     * @return the current application status
+     */
     public ApplicationStatus getStatus() {
         return status;
     }
 
+    /**
+     * Returns a child of the application
+     *
+     * @return the child
+     */
     public Child getChild() {
         return child;
     }
 
+    /**
+     * Returns preferred kindergarten in original order
+     *
+     * @return preferred kindergartens list
+     */
     public List<Kindergarten> getPreferred() {
         return preferred;
     }
 
+    /**
+     * Returns the submission date
+     *
+     * @return the submission date
+     */
     public LocalDate getSubmittedAt() {
         return submittedAt;
     }
@@ -961,32 +1209,77 @@ class Application {
         return offer;
     }
 
+    /**
+     * Adds a benefit and invalidates the cached priority.
+     *
+     * @param benefit benefit to add
+     */
     public void addBenefit(Benefit benefit) {
         benefits.add(benefit);
+        latestBenefitDates.
+                merge(benefit.getCategory(), benefit.getValidUntil(),
+                        (oldDate, newDate) -> oldDate.isAfter(newDate) ? oldDate : newDate);
+        priorityCalculatedFor = null;
     }
 
+    /**
+     * Finds the highest priority benefits valid on the specified date using a date-based cache.
+     *
+     * @param on date on which benefit activity is evaluated
+     * @return the highest active benefit category, or NONE
+     */
     public BenefitCategory getBestBenefit(LocalDate on) {
-        BenefitCategory best = BenefitCategory.NONE;
-        for (Benefit benefit : benefits) {
-            if (benefit.isActive(on) && benefit.getCategory().ordinal() < best.ordinal()) {
-                best = benefit.getCategory();
+        if (on.equals(priorityCalculatedFor)) {
+            return queuePriority;
+        }
+
+        queuePriority = BenefitCategory.NONE;
+        for (BenefitCategory category : BenefitCategory.values()) {
+            if (category == BenefitCategory.NONE) {
+                break;
+            }
+
+            LocalDate validUntil = latestBenefitDates.get(category);
+            if (validUntil != null && !validUntil.isBefore(on)) {
+                queuePriority = category;
+                break;
             }
         }
-        return best;
+
+        priorityCalculatedFor = on;
+        return queuePriority;
     }
 
+    /**
+     * Reserves a group place and creates an offer.
+     *
+     * @param kindergarten a kindergarten that provides a place
+     * @param group        the group in which a seat is reserved
+     * @param expiresAt    last valid date of the offer
+     * @throws ValidationException if the group has no free place
+     */
     public void allocatePlace(Kindergarten kindergarten, Group group, LocalDate expiresAt) throws ValidationException {
         group.reservePlace();
         offer = new PlaceOffer(kindergarten, group, expiresAt);
         status = ApplicationStatus.OFFERED;
     }
 
+    /**
+     * Expires the current offer, releases its place.
+     *
+     * @throws ValidationException if releasing the reserved place fails
+     */
     public void expireOffer() throws ValidationException {
         offer.getGroup().releasePlace();
         offer = null;
         status = ApplicationStatus.IN_QUEUE;
     }
 
+    /**
+     * Changes the application status to ENROLLED.
+     *
+     * @throws StatusTransitionException if the application is not OFFERED
+     */
     public void enroll() throws StatusTransitionException {
         if (status != ApplicationStatus.OFFERED) {
             throw new StatusTransitionException();
@@ -995,6 +1288,12 @@ class Application {
         status = ApplicationStatus.ENROLLED;
     }
 
+    /**
+     * Withdraws the application and releases its place if it currently has an offer.
+     *
+     * @throws ValidationException       if releasing the reserved place fails
+     * @throws StatusTransitionException if the application is already ENROLLED or WITHDRAWN
+     */
     public void withdraw() throws ValidationException, StatusTransitionException {
         if (status == ApplicationStatus.ENROLLED || status == ApplicationStatus.WITHDRAWN) {
             throw new StatusTransitionException();
@@ -1005,5 +1304,51 @@ class Application {
         }
 
         status = ApplicationStatus.WITHDRAWN;
+    }
+}
+
+/**
+ * Stores an offer together with its application for scheduled expiration processing.
+ */
+class OfferExpiry {
+    private final Application application;
+    private final PlaceOffer offer;
+
+    /**
+     * Creates an expiration record for an offer.
+     *
+     * @param application application
+     * @param offer       offer whose expiry is tracked
+     */
+    public OfferExpiry(Application application, PlaceOffer offer) {
+        this.application = application;
+        this.offer = offer;
+    }
+
+    /**
+     * Returns the application of the offer
+     *
+     * @return the application
+     */
+    public Application getApplication() {
+        return application;
+    }
+
+    /**
+     * Returns the tracked offer
+     *
+     * @return the tracked offer
+     */
+    public PlaceOffer getOffer() {
+        return offer;
+    }
+
+    /**
+     * Returns the last valid date of the traced offer
+     *
+     * @return the last valid date
+     */
+    public LocalDate getExpiresAt() {
+        return offer.getExpiresAt();
     }
 }

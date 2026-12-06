@@ -3,7 +3,6 @@
   <component name="CheckStyle-IDEA" serialisationVersion="2">
     <checkstyleVersion>14.4.0</checkstyleVersion>
     <scanScope>JavaOnly</scanScope>
-    <scrollToSource>true</scrollToSource>
     <option name="thirdPartyClasspath" />
     <option name="activeLocationIds">
       <option value="ef06d04c-a6a0-43e9-a019-6aa46047e29a" />
